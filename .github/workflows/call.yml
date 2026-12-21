@@ -45,8 +45,8 @@ jobs:
                   applicationId 'xyz.eligibly.nashchat'
                   minSdk 26
                   targetSdk 35
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '1.2'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -115,11 +115,11 @@ jobs:
               @Override
               public void onMessageReceived(RemoteMessage m) {
                   Map<String, String> d = m.getData();
-                  if ("call".equals(d.get("type"))) ring(this, d.get("caller"));
+                  if ("call".equals(d.get("type"))) ring(this, d.get("caller"), d.get("call"));
                   else if ("stop".equals(d.get("type"))) stop(this);
               }
 
-              static void ring(Context c, String from) {
+              static void ring(Context c, String from, String call) {
                   String who = from == null || from.isEmpty() ? "Звонок" : from;
                   NotificationManager nm = c.getSystemService(NotificationManager.class);
                   NotificationChannel ch = new NotificationChannel("calls", "Входящие звонки", NotificationManager.IMPORTANCE_HIGH);
@@ -129,7 +129,7 @@ jobs:
                   ch.setVibrationPattern(new long[]{0, 1000, 1000});
                   ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                   nm.createNotificationChannel(ch);
-                  Intent full = new Intent(c, CallActivity.class).putExtra("from", who)
+                  Intent full = new Intent(c, CallActivity.class).putExtra("from", who).putExtra("call", call)
                           .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                   PendingIntent pi = PendingIntent.getActivity(c, 0, full,
                           PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -201,6 +201,7 @@ jobs:
                       finish();
                   }));
                   root.addView(button("Сбросить", Color.rgb(207, 34, 46), v -> {
+                      decline();
                       PushService.stop(this);
                       finish();
                   }));
@@ -214,7 +215,32 @@ jobs:
                   show(i);
               }
 
+              private String callId;
+
+              // Tell the server the call was declined, so the caller stops hearing ringing
+              private void decline() {
+                  final String id = callId;
+                  final String token = getSharedPreferences("app", MODE_PRIVATE).getString("token", "");
+                  if (id == null || !id.matches("[0-9]+") || token.isEmpty()) return;
+                  new Thread(() -> {
+                      try {
+                          java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                                  "https://sbuwwbqteuzeqbtvgcug.supabase.co/functions/v1/chat-fcm").openConnection();
+                          c.setRequestMethod("POST");
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setConnectTimeout(8000);
+                          c.setReadTimeout(8000);
+                          c.setDoOutput(true);
+                          String body = "{\"type\":\"decline\",\"token\":\"" + token + "\",\"call\":" + id + "}";
+                          c.getOutputStream().write(body.getBytes("UTF-8"));
+                          c.getResponseCode();
+                          c.disconnect();
+                      } catch (Exception ignored) { }
+                  }).start();
+              }
+
               private void show(Intent i) {
+                  callId = i.getStringExtra("call");
                   name.setText("📞 " + i.getStringExtra("from") + "\nзвонит тебе");
                   handler.removeCallbacksAndMessages(null);
                   handler.postDelayed(this::finish, 45000);
