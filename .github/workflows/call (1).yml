@@ -1,0 +1,416 @@
+name: Nash Call APK
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check google-services.json
+        run: |
+          f=$(ls google-services*.json 2>/dev/null | head -n 1)
+          if [ -z "$f" ]; then echo "::error::Нет файла google-services.json в корне репозитория"; exit 1; fi
+          if ! grep -q '"xyz.eligibly.nashchat"' "$f"; then echo "::error::В файле другой package name, нужен xyz.eligibly.nashchat"; exit 1; fi
+          echo "GS=$f" >> "$GITHUB_ENV"
+      - name: Write project
+        run: |
+          mkdir -p app-src
+          cat > app-src/settings.gradle <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "nashcall"
+          include ':app'
+          EOF_FILE
+          mkdir -p app-src
+          cat > app-src/build.gradle <<'EOF_FILE'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'com.google.gms.google-services' version '4.4.2' apply false
+          }
+          EOF_FILE
+          mkdir -p app-src
+          cat > app-src/gradle.properties <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p app-src/app
+          cat > app-src/app/build.gradle <<'EOF_FILE'
+          plugins {
+              id 'com.android.application'
+              id 'com.google.gms.google-services'
+          }
+          android {
+              namespace 'xyz.eligibly.nashchat'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'xyz.eligibly.nashchat'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 2
+                  versionName '1.1'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              signingConfigs {
+                  release {
+                      storeFile rootProject.file('call-key.jks')
+                      storePassword '123456'
+                      keyAlias 'call'
+                      keyPassword '123456'
+                  }
+              }
+              buildTypes { release { signingConfig signingConfigs.release; minifyEnabled false } }
+              lint { checkReleaseBuilds false }
+          }
+          dependencies { implementation 'com.google.firebase:firebase-messaging:24.1.0' }
+          EOF_FILE
+          mkdir -p app-src/app/src/main
+          cat > app-src/app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <application android:label="Наш чат звонки" android:icon="@android:drawable/sym_call_incoming"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:allowBackup="false">
+                  <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+                      android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <activity android:name=".CallActivity" android:exported="false" android:launchMode="singleInstance"
+                      android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true" />
+                  <service android:name=".PushService" android:exported="false">
+                      <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app-src/app/src/main/java/xyz/eligibly/nashchat
+          cat > app-src/app/src/main/java/xyz/eligibly/nashchat/PushService.java <<'EOF_FILE'
+          package xyz.eligibly.nashchat;
+
+          import android.app.*;
+          import android.content.*;
+          import android.media.*;
+          import com.google.firebase.messaging.FirebaseMessagingService;
+          import com.google.firebase.messaging.RemoteMessage;
+          import java.util.Map;
+
+          public class PushService extends FirebaseMessagingService {
+              static final int ID = 7;
+
+              @Override
+              public void onNewToken(String token) {
+                  getSharedPreferences("app", MODE_PRIVATE).edit().putString("token", token).apply();
+              }
+
+              @Override
+              public void onMessageReceived(RemoteMessage m) {
+                  Map<String, String> d = m.getData();
+                  if ("call".equals(d.get("type"))) ring(this, d.get("caller"));
+                  else if ("stop".equals(d.get("type"))) stop(this);
+              }
+
+              static void ring(Context c, String from) {
+                  String who = from == null || from.isEmpty() ? "Звонок" : from;
+                  NotificationManager nm = c.getSystemService(NotificationManager.class);
+                  NotificationChannel ch = new NotificationChannel("calls", "Входящие звонки", NotificationManager.IMPORTANCE_HIGH);
+                  ch.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                          new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build());
+                  ch.enableVibration(true);
+                  ch.setVibrationPattern(new long[]{0, 1000, 1000});
+                  ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                  nm.createNotificationChannel(ch);
+                  Intent full = new Intent(c, CallActivity.class).putExtra("from", who)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  PendingIntent pi = PendingIntent.getActivity(c, 0, full,
+                          PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                  Notification n = new Notification.Builder(c, "calls")
+                          .setSmallIcon(android.R.drawable.sym_call_incoming)
+                          .setContentTitle("Входящий звонок")
+                          .setContentText(who + " звонит тебе")
+                          .setCategory(Notification.CATEGORY_CALL)
+                          .setOngoing(true)
+                          .setTimeoutAfter(45000)
+                          .setContentIntent(pi)
+                          .setFullScreenIntent(pi, true)
+                          .build();
+                  n.flags |= Notification.FLAG_INSISTENT;
+                  nm.notify(ID, n);
+              }
+
+              static void stop(Context c) {
+                  c.getSystemService(NotificationManager.class).cancel(ID);
+                  CallActivity.close();
+              }
+          }
+          EOF_FILE
+          mkdir -p app-src/app/src/main/java/xyz/eligibly/nashchat
+          cat > app-src/app/src/main/java/xyz/eligibly/nashchat/CallActivity.java <<'EOF_FILE'
+          package xyz.eligibly.nashchat;
+
+          import android.app.*;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.os.*;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.*;
+          import java.lang.ref.WeakReference;
+
+          public class CallActivity extends Activity {
+              private static WeakReference<CallActivity> open = new WeakReference<>(null);
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private TextView name;
+
+              static void close() {
+                  CallActivity a = open.get();
+                  if (a != null) a.runOnUiThread(a::finish);
+              }
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  open = new WeakReference<>(this);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER);
+                  root.setBackgroundColor(Color.rgb(20, 24, 32));
+                  root.setPadding(60, 60, 60, 60);
+                  name = new TextView(this);
+                  name.setTextColor(Color.WHITE);
+                  name.setTextSize(30);
+                  name.setGravity(Gravity.CENTER);
+                  root.addView(name);
+                  root.addView(button("Принять", Color.rgb(46, 160, 67), v -> {
+                      getSharedPreferences("app", MODE_PRIVATE).edit()
+                              .putLong("accept", System.currentTimeMillis()).apply();
+                      PushService.stop(this);
+                      KeyguardManager k = getSystemService(KeyguardManager.class);
+                      k.requestDismissKeyguard(this, null);
+                      startActivity(new Intent(this, MainActivity.class)
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      finish();
+                  }));
+                  root.addView(button("Сбросить", Color.rgb(207, 34, 46), v -> {
+                      PushService.stop(this);
+                      finish();
+                  }));
+                  setContentView(root);
+                  show(getIntent());
+              }
+
+              @Override
+              protected void onNewIntent(Intent i) {
+                  super.onNewIntent(i);
+                  show(i);
+              }
+
+              private void show(Intent i) {
+                  name.setText("📞 " + i.getStringExtra("from") + "\nзвонит тебе");
+                  handler.removeCallbacksAndMessages(null);
+                  handler.postDelayed(this::finish, 45000);
+              }
+
+              private Button button(String text, int color, View.OnClickListener click) {
+                  Button x = new Button(this);
+                  x.setText(text);
+                  x.setTextSize(22);
+                  x.setTextColor(Color.WHITE);
+                  x.setBackgroundColor(color);
+                  x.setOnClickListener(click);
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, 180);
+                  p.topMargin = 60;
+                  x.setLayoutParams(p);
+                  return x;
+              }
+
+              @Override
+              protected void onDestroy() {
+                  handler.removeCallbacksAndMessages(null);
+                  super.onDestroy();
+              }
+          }
+          EOF_FILE
+          mkdir -p app-src/app/src/main/java/xyz/eligibly/nashchat
+          cat > app-src/app/src/main/java/xyz/eligibly/nashchat/MainActivity.java <<'EOF_FILE'
+          package xyz.eligibly.nashchat;
+
+          import android.Manifest;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.webkit.*;
+          import com.google.firebase.messaging.FirebaseMessaging;
+          import java.util.ArrayList;
+
+          public class MainActivity extends Activity {
+              private static final String HOST = "btw.eligibly.xyz";
+              private static final String KEY = "sb_publishable_-t7CmS02GtCWhAN5L2KoyA_wQnuEA_U";
+              private static final String API = "https://sbuwwbqteuzeqbtvgcug.supabase.co/rest/v1/rpc/chat_save_fcm";
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private WebView web;
+              private ValueCallback<Uri[]> files;
+              private boolean loaded;
+
+              private final Runnable register = new Runnable() {
+                  @Override
+                  public void run() {
+                      String t = getSharedPreferences("app", MODE_PRIVATE).getString("token", "");
+                      if (t.matches("[A-Za-z0-9_:\\-]+") && onSite()) {
+                          web.evaluateJavascript("(function(){try{var s=JSON.parse(localStorage.getItem('sb-sbuwwbqteuzeqbtvgcug-auth-token'));"
+                                  + "if(!s||!s.access_token)return;fetch('" + API + "',{method:'POST',headers:{apikey:'" + KEY + "',"
+                                  + "Authorization:'Bearer '+s.access_token,'Content-Type':'application/json'},"
+                                  + "body:JSON.stringify({p_token:'" + t + "'})})}catch(e){}})()", null);
+                      }
+                      handler.postDelayed(this, 20000);
+                  }
+              };
+
+              private boolean onSite() {
+                  String u = web.getUrl();
+                  return u != null && HOST.equals(Uri.parse(u).getHost()) && u.startsWith("https://");
+              }
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  web = new WebView(this);
+                  setContentView(web);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if ("https".equals(u.getScheme()) && HOST.equals(u.getHost())) return false;
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException ignored) { }
+                          return true;
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView v, String url) {
+                          loaded = true;
+                          handler.removeCallbacks(register);
+                          handler.postDelayed(register, 3000);
+                          answer();
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(PermissionRequest r) {
+                          if (HOST.equals(r.getOrigin().getHost()))
+                              r.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                          else r.deny();
+                      }
+
+                      @Override
+                      public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (files != null) files.onReceiveValue(null);
+                          files = cb;
+                          try {
+                              startActivityForResult(p.createIntent(), 2);
+                          } catch (ActivityNotFoundException e) {
+                              files = null;
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+                  FirebaseMessaging.getInstance().getToken().addOnSuccessListener(t ->
+                          getSharedPreferences("app", MODE_PRIVATE).edit().putString("token", t).apply());
+                  askPermissions();
+                  web.loadUrl("https://" + HOST + "/");
+              }
+
+              private void askPermissions() {
+                  ArrayList<String> need = new ArrayList<>();
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                      need.add(Manifest.permission.RECORD_AUDIO);
+                  if (Build.VERSION.SDK_INT >= 33
+                          && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                      need.add(Manifest.permission.POST_NOTIFICATIONS);
+                  if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 1);
+                  else askFullScreen();
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+                  askFullScreen();
+              }
+
+              private void askFullScreen() {
+                  if (Build.VERSION.SDK_INT >= 34 && !getSystemService(NotificationManager.class).canUseFullScreenIntent()) {
+                      new AlertDialog.Builder(this)
+                              .setMessage("Разрешите звонок на весь экран")
+                              .setPositiveButton("Открыть настройки", (d, w) -> startActivity(new Intent(
+                                      Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getPackageName()))))
+                              .setNegativeButton("Позже", null).show();
+                  }
+              }
+
+              // Нажать «Принять» на странице, если его только что нажали на экране звонка
+              private void answer() {
+                  SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
+                  if (System.currentTimeMillis() - p.getLong("accept", 0) > 30000 || !loaded || !onSite()) return;
+                  p.edit().remove("accept").apply();
+                  web.evaluateJavascript("(function(){var n=0,i=setInterval(function(){var b=document.getElementById('cuAccept');"
+                          + "if(b&&b.offsetParent){clearInterval(i);b.click()}else if(++n>40){clearInterval(i)}"
+                          + "else{location.hash='call-'+n}},500)})()", null);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  PushService.stop(this);
+                  answer();
+              }
+
+              @Override
+              protected void onActivityResult(int code, int result, Intent data) {
+                  if (code == 2 && files != null) {
+                      files.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+                      files = null;
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack();
+                  else moveTaskToBack(true);
+              }
+          }
+          EOF_FILE
+          cp "$GS" app-src/app/google-services.json
+          if [ ! -f call-key.jks ]; then echo "::error::Нет файла call-key.jks в корне репозитория. Возьмите его из signing-key-call первого запуска."; exit 1; fi
+          cp call-key.jks app-src/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build
+        run: cd app-src && gradle --no-daemon assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NashChatCall
+          path: app-src/app/build/outputs/apk/release/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-key-call
+          path: app-src/call-key.jks
