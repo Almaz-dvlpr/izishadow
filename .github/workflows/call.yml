@@ -45,8 +45,8 @@ jobs:
                   applicationId 'xyz.eligibly.nashchat'
                   minSdk 26
                   targetSdk 35
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '1.1'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -115,12 +115,12 @@ jobs:
               @Override
               public void onMessageReceived(RemoteMessage m) {
                   Map<String, String> d = m.getData();
-                  if ("call".equals(d.get("type"))) ring(this, d.get("from"));
+                  if ("call".equals(d.get("type"))) ring(this, d.get("caller"));
                   else if ("stop".equals(d.get("type"))) stop(this);
               }
 
               static void ring(Context c, String from) {
-                  String who = from == null ? "Звонок" : from;
+                  String who = from == null || from.isEmpty() ? "Звонок" : from;
                   NotificationManager nm = c.getSystemService(NotificationManager.class);
                   NotificationChannel ch = new NotificationChannel("calls", "Входящие звонки", NotificationManager.IMPORTANCE_HIGH);
                   ch.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
@@ -395,9 +395,8 @@ jobs:
           }
           EOF_FILE
           cp "$GS" app-src/app/google-services.json
-          if [ -f call-key.jks ]; then cp call-key.jks app-src/; else
-            keytool -genkeypair -keystore app-src/call-key.jks -storepass 123456 -keypass 123456 -alias call -keyalg RSA -keysize 2048 -validity 10000 -dname CN=NashChat
-          fi
+          if [ ! -f call-key.jks ]; then echo "::error::Нет файла call-key.jks в корне репозитория. Возьмите его из signing-key-call первого запуска."; exit 1; fi
+          cp call-key.jks app-src/
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
