@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "964844603828",
+    "project_id": "nash-chat-23ed6",
+    "storage_bucket": "nash-chat-23ed6.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:964844603828:android:5b1190a6543fbb37578ae1",
+        "android_client_info": {
+          "package_name": "xyz.eligibly.nashchat"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAyxUrrSW7v8feJTZK8NeCRz5hueTC32nE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
