@@ -1,0 +1,39 @@
+name: Nash Chat APK
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mine
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build
+        run: |
+          git clone https://github.com/Jipok/website-to-apk.git tool
+          cd tool
+          git checkout d2238ccaf2c62b1ca5cc10d65c5c57984834d477
+          cat > webapk.conf <<CONF
+          id = nashchat
+          name = Наш чат
+          mainURL = https://btw.eligibly.xyz/
+          microphoneEnabled = true
+          CONF
+          if [ -f ../mine/my-release-key.jks ]; then
+            cp ../mine/my-release-key.jks .
+          else
+            bash make.sh keygen
+          fi
+          unset ANDROID_SDK_ROOT
+          echo y | bash make.sh build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NashChat
+          path: tool/nashchat.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-key-nashchat
+          path: tool/my-release-key.jks
