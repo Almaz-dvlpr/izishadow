@@ -27,6 +27,7 @@ jobs:
           else
             bash make.sh keygen
           fi
+          unset ANDROID_SDK_ROOT
           echo y | bash make.sh build
       - uses: actions/upload-artifact@v4
         with:
